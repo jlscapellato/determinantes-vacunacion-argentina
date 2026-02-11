@@ -1,0 +1,398 @@
+---
+title: "Análisis de Cobertura Vacunal y Barreras en Adultos"
+subtitle: "Análisis Univariado y Multivariado"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    theme: cosmo
+    toc: true
+    toc_float: true
+    code_folding: hide
+---
+
+```{r setup, include=FALSE}
+# CONFIGURACIÓN GENERAL
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+
+# CARGA DE LIBRERÍAS
+library(tidyverse)   # Manipulación de datos
+library(gtsummary)   # Tablas lindas
+library(gt)          # Formato de tablas
+library(readxl)      # Leer Excel
+library(labelled)    # Manejo de etiquetas
+
+# IDIOMA ESPAÑOL PARA LAS TABLAS
+theme_gtsummary_language("es", decimal.mark = ",", big.mark = ".")
+
+```
+
+
+```{r}
+# 1. Procesamiento de Datos
+
+# --- 1. CARGA ---
+# Reemplazar ruta con la ubicación real del archivo
+#ruta_archivo <- "C:/Users/jlsca/OneDrive/Documentos/documentos R/analisis vacunacion pablo/Encuesta Vacunas Trabajando.xlsx"
+#datos_raw <- read_excel(ruta_archivo)
+
+datos_raw <- read_csv("base_vacunacion_anonima.csv")
+
+# --- 2. RENOMBRADO ---
+datos <- datos_raw %>%
+  rename(
+    timestamp = 1, sexo = 2, edad = 3, educacion = 4, comorbilidades = 5,
+    otra_enfermedad = 6, indicacion_gripe = 7, se_vacuno_gripe = 8,
+    motivo_no_gripe = 9, vacuna_gripe_pasada = 10, se_vacuno_covid = 11,
+    motivo_no_covid = 12, vacuna_covid_pasada = 13, indicacion_neumo = 14,
+    se_vacuno_neumo = 15, motivo_no_neumo = 16, actividad = 17, estudio = 18,
+    trabajo = 19, personal_salud = 20, zona = 21, sistema_salud = 22
+  )
+
+# --- 3. LIMPIEZA Y CREACIÓN DE VARIABLES ---
+datos_clean <- datos %>%
+  mutate(
+    # --- DEMOGRÁFICAS ---
+    edad_num = as.numeric(edad),
+    
+    # 1. CATEGORÍA DE EDAD (CRUCIAL PARA EL AJUSTE DEL MODELO)
+    rango_edad = case_when(
+      edad_num < 40 ~ "18-39 Años (Ref)",
+      edad_num >= 40 & edad_num < 65 ~ "40-64 Años",
+      edad_num >= 65 ~ "65+ Años"
+    ),
+    
+    # 2. EDUCACIÓN
+    edu_bin = ifelse(str_detect(educacion, "Terciaria|Universitaria"), "Terciaria/Univ", "Secundaria/Menos"),
+    
+    # 3. SISTEMA DE SALUD
+    sistema_cat = case_when(
+      str_detect(str_to_lower(sistema_salud), "público|publico") ~ "Público",
+      str_detect(str_to_lower(sistema_salud), "prepaga|privado") ~ "Privado/Prepaga",
+      str_detect(str_to_lower(sistema_salud), "pami") ~ "PAMI",
+      TRUE ~ "Obras Sociales/Otros"
+    ),
+    
+    # 4. ZONA (ESTA ERA LA QUE FALTABA)
+    zona_bin = ifelse(str_detect(str_to_upper(zona), "CABA|AUTÓNOMA"), "CABA", "GBA/Resto"),
+    
+    # 5. RIESGO Y PROFESIÓN
+    tiene_riesgo = ifelse(str_detect(comorbilidades, "No tengo|No sé"), 0, 1),
+    is_ps = ifelse(str_detect(str_to_upper(personal_salud), "SI"), 1, 0),
+
+    # --- OUTCOMES (VACUNACIÓN SI/NO) ---
+    vacuno_gripe_bin = ifelse(str_detect(str_to_upper(se_vacuno_gripe), "^S"), 1, 0),
+    vacuno_covid_bin = ifelse(str_detect(str_to_upper(se_vacuno_covid), "^S"), 1, 0),
+    vacuno_neumo_bin = ifelse(str_detect(str_to_upper(se_vacuno_neumo), "^S"), 1, 0),
+
+    # --- FILTROS DE INCLUSIÓN (INDICACIONES) ---
+    tiene_indicacion_gripe = ifelse(str_detect(str_to_upper(indicacion_gripe), "^S"), 1, 0),
+    tiene_indicacion_neumo = ifelse(str_detect(str_to_upper(indicacion_neumo), "^S"), 1, 0)
+  )
+
+# --- 4. SEPARACIÓN DE MOTIVOS (Checkboxes) ---
+detectar_motivo <- function(columna, patron) {
+  str_detect(str_to_lower(replace_na(columna, "")), patron)
+}
+
+datos_final <- datos_clean %>%
+  mutate(
+    # Gripe
+    motivo_no_gripe_miedo = detectar_motivo(motivo_no_gripe, "miedo"),
+    motivo_no_gripe_olvidé = detectar_motivo(motivo_no_gripe, "olvidé"),
+    motivo_no_gripe_creo_no = detectar_motivo(motivo_no_gripe, "creo|preciso"),
+    motivo_no_gripe_medico = detectar_motivo(motivo_no_gripe, "indicó|indicaron"),
+    
+    # Covid
+    motivo_no_covid_miedo = detectar_motivo(motivo_no_covid, "miedo"),
+    motivo_no_covid_olvidé = detectar_motivo(motivo_no_covid, "olvidé"),
+    motivo_no_covid_creo_no = detectar_motivo(motivo_no_covid, "creo|preciso"),
+    motivo_no_covid_medico = detectar_motivo(motivo_no_covid, "indicó|indicaron"),
+
+    # Neumo
+    motivo_no_neumo_miedo = detectar_motivo(motivo_no_neumo, "miedo"),
+    motivo_no_neumo_olvidé = detectar_motivo(motivo_no_neumo, "olvidé"),
+    motivo_no_neumo_creo_no = detectar_motivo(motivo_no_neumo, "creo|preciso"),
+    motivo_no_neumo_medico = detectar_motivo(motivo_no_neumo, "indicó|indicaron")
+  )
+
+# --- 5. DEFINICIÓN DE SUB-POBLACIONES ---
+pob_gripe <- datos_final %>% filter(tiene_indicacion_gripe == 1)
+pob_neumo <- datos_final %>% filter(tiene_indicacion_neumo == 1)
+pob_covid <- datos_final # Toda la muestra
+```
+
+
+
+```{r}
+# Función para generar Tabla 3
+armar_tabla_cobertura_simple <- function(df, outcome_col, titulo_vacuna, subtitulo_poblacion) {
+  
+  # Selección y Etiquetado
+  datos_biv <- df %>%
+    select(outcome = all_of(outcome_col), edad_num, sexo, edu_bin, sistema_cat, is_ps, zona_bin) %>%
+    mutate(
+      outcome = factor(outcome, levels = c(0, 1), labels = c("No Vacunado", "Vacunado")),
+      is_ps = factor(is_ps, levels = c(0, 1), labels = c("No", "Sí"))
+    )
+  
+  var_label(datos_biv$edad_num) <- "Edad (media)"
+  var_label(datos_biv$sexo) <- "Sexo"
+  var_label(datos_biv$edu_bin) <- "Nivel Educativo"
+  var_label(datos_biv$sistema_cat) <- "Sistema de Salud"
+  var_label(datos_biv$is_ps) <- "Personal de Salud"
+  var_label(datos_biv$zona_bin) <- "Jurisdicción"
+
+  # Generación de Tabla
+  datos_biv %>%
+    tbl_summary(
+      by = outcome, 
+      percent = "row",   # <--- CLAVE: Calcula Tasa de Cobertura
+      statistic = list(all_continuous() ~ "{mean} ({sd})", all_categorical() ~ "{n} ({p}%)"),
+      digits = list(all_categorical() ~ c(0, 1)), 
+      missing = "no"
+    ) %>%
+    add_p() %>% 
+    modify_header(
+      label = "**Variable**",
+      stat_1 = "**No Vacunado**\n n (%)", 
+      stat_2 = "**Vacunado**\n n (%)"
+    ) %>%
+    as_gt() %>%
+    gt::tab_header(
+      title = paste0("Tabla 3 - ", titulo_vacuna),
+      subtitle = subtitulo_poblacion
+    )
+}
+
+# Ejecución
+armar_tabla_cobertura_simple(pob_gripe, "vacuno_gripe_bin", "Antigripal", "Población con Indicación")
+armar_tabla_cobertura_simple(pob_neumo, "vacuno_neumo_bin", "Neumococo", "Población con Indicación")
+armar_tabla_cobertura_simple(pob_covid, "vacuno_covid_bin", "COVID-19", "Población General")
+```
+
+```{r}
+armar_tabla_motivos <- function(df, col_motivo, vacuna_nombre, filtro_col) {
+  
+  # Filtrar solo NO vacunados
+  base_tabla <- df %>%
+    filter(!!sym(filtro_col) == 0) %>% 
+    select(is_ps, starts_with(paste0(col_motivo, "_"))) %>%
+    rename_with(~str_remove(., paste0(col_motivo, "_")), starts_with("motivo")) %>%
+    mutate(across(where(is.logical), as.numeric))
+  
+  # Etiquetas
+  var_label(base_tabla$miedo) <- "Miedo / Inseguridad"
+  var_label(base_tabla$olvidé) <- "Olvido"
+  var_label(base_tabla$creo_no) <- "Baja percepción riesgo"
+  var_label(base_tabla$medico) <- "Falta indicación médica"
+  
+  # Tabla
+  base_tabla %>%
+    tbl_summary(
+      by = is_ps,
+      type = list(everything() ~ "dichotomous"),
+      value = list(everything() ~ 1),
+      statistic = all_dichotomous() ~ "{n} ({p}%)",
+      missing = "no" 
+    ) %>%
+    add_p(test = all_categorical() ~ "fisher.test") %>%
+    modify_header(
+      stat_1 = "**Población Gral**", 
+      stat_2 = "**Personal Salud**",
+      label = paste0("**Motivos ", vacuna_nombre, "**")
+    ) %>%
+    as_gt() %>%
+    gt::tab_header(
+      title = paste0("Tabla 4: Barreras Identificadas - ", vacuna_nombre),
+      subtitle = paste0("Total No Vacunados: n=", nrow(base_tabla))
+    )
+}
+
+# Ejecución
+armar_tabla_motivos(pob_gripe, "motivo_no_gripe", "Gripe", "vacuno_gripe_bin")
+armar_tabla_motivos(pob_neumo, "motivo_no_neumo", "Neumococo", "vacuno_neumo_bin")
+armar_tabla_motivos(pob_covid, "motivo_no_covid", "COVID", "vacuno_covid_bin")
+
+
+```
+
+
+```{r}
+armar_regresion <- function(data_input, outcome_var, titulo_tabla, incluir_riesgo = FALSE) {
+  
+  # AHORA USAMOS 'rango_edad' EN LUGAR DE 'edad_num'
+  vars_to_select <- c(outcome_var, "rango_edad", "sexo", "edu_bin", "sistema_cat", "is_ps")
+  if(incluir_riesgo) vars_to_select <- c(vars_to_select, "tiene_riesgo")
+  
+  df_reg <- data_input %>%
+    select(all_of(vars_to_select)) %>%
+    mutate(
+      is_ps = factor(is_ps, levels = c(0, 1), labels = c("Pob. General", "Personal Salud")),
+      # Ordenamos los niveles para que 18-39 sea la referencia base
+      rango_edad = factor(rango_edad, levels = c("18-39 Años (Ref)", "40-64 Años", "65+ Años"))
+    )
+  
+  if(incluir_riesgo) {
+    df_reg <- df_reg %>% 
+      mutate(tiene_riesgo = factor(tiene_riesgo, levels = c(0, 1), labels = c("Sin Riesgo", "Con Comorbilidades")))
+  }
+  
+  # Univariado
+  t_uni <- df_reg %>%
+    tbl_uvregression(
+      method = glm,
+      y = all_of(outcome_var),
+      method.args = list(family = binomial),
+      exponentiate = TRUE,
+      hide_n = TRUE
+    ) %>%
+    modify_header(estimate = "**OR Crudo**")
+
+  # Multivariado
+  modelo_multi <- glm(as.formula(paste(outcome_var, "~ .")), data = df_reg, family = binomial)
+  
+  t_multi <- tbl_regression(modelo_multi, exponentiate = TRUE) %>%
+    bold_p() %>%
+    modify_header(estimate = "**OR Ajustado (aOR)**")
+
+  # Fusión
+  tbl_merge(
+    tbls = list(t_uni, t_multi),
+    tab_spanner = c("**Análisis Univariado**", "**Análisis Multivariado**")
+  ) %>%
+    as_gt() %>%
+    gt::tab_header(
+      title = paste0("Tabla 5: ", titulo_tabla),
+      subtitle = paste0("Población Analizada: n=", nrow(df_reg))
+    )
+}
+
+# Ejecución
+# 1. GRIPE (Incluye Comorbilidades)
+armar_regresion(pob_gripe, "vacuno_gripe_bin", "Vacunación Antigripal", incluir_riesgo = TRUE)
+
+# 2. NEUMOCOCO (Sin Comorbilidades, ya filtrado)
+armar_regresion(pob_neumo, "vacuno_neumo_bin", "Vacunación Neumococo", incluir_riesgo = FALSE)
+
+# 3. COVID (Sin Comorbilidades)
+armar_regresion(pob_covid, "vacuno_covid_bin", "Vacunación COVID", incluir_riesgo = FALSE)
+```
+
+```{r}
+## Validación de los Modelos (Bondad de Ajuste)
+
+
+
+library(ResourceSelection)
+library(pROC)
+
+# --- FUNCIÓN PARA EVALUAR CALIDAD DEL MODELO ---
+evaluar_modelo <- function(data_input, outcome_var, nombre_modelo) {
+  
+  # AHORA USAMOS 'rango_edad'
+  vars_modelo <- c("rango_edad", "sexo", "edu_bin", "sistema_cat", "is_ps")
+  
+  if(str_detect(nombre_modelo, "Antigripal")) {
+    vars_modelo <- c(vars_modelo, "tiene_riesgo")
+  }
+  
+  # Armamos la fórmula y corremos el GLM
+  formula_str <- paste(outcome_var, "~", paste(vars_modelo, collapse = " + "))
+  modelo <- glm(as.formula(formula_str), data = data_input, family = binomial)
+  
+  # 2. Test de Hosmer-Lemeshow (Calibración)
+  # g=10 es el estándar (deciles)
+  hl_test <- hoslem.test(modelo$y, fitted(modelo), g = 10)
+  
+  # 3. AUC / Curva ROC (Discriminación)
+  roc_obj <- roc(modelo$y, fitted(modelo), quiet = TRUE)
+  auc_valor <- as.numeric(auc(roc_obj))
+  
+  # 4. Presentación de Resultados
+  tibble(
+    Modelo = nombre_modelo,
+    AUC = round(auc_valor, 3),
+    `Interpretación AUC` = case_when(
+      auc_valor > 0.8 ~ "Excelente",
+      auc_valor > 0.7 ~ "Aceptable",
+      TRUE ~ "Pobre"
+    ),
+    `Hosmer-Lemeshow (p)` = round(hl_test$p.value, 3),
+    `Ajuste (HL)` = ifelse(hl_test$p.value > 0.05, "Buen Ajuste", "Mal Ajuste")
+  )
+}
+
+# --- EJECUTAR EVALUACIÓN ---
+tabla_validacion <- bind_rows(
+  evaluar_modelo(pob_gripe, "vacuno_gripe_bin", "Vacuna Antigripal"),
+  evaluar_modelo(pob_neumo, "vacuno_neumo_bin", "Vacuna Neumococo"),
+  evaluar_modelo(pob_covid, "vacuno_covid_bin", "Vacuna COVID")
+)
+
+# Mostrar tabla linda
+tabla_validacion %>%
+  gt() %>%
+  tab_header(
+    title = "Tabla 6: Bondad de Ajuste de los Modelos Multivariados",
+    subtitle = "Discriminación (AUC) y Calibración (Hosmer-Lemeshow)"
+  ) %>%
+  tab_style(
+    style = list(cell_fill(color = "#e6f2ff"), cell_text(weight = "bold")),
+    locations = cells_body(rows = `Ajuste (HL)` == "Buen Ajuste")
+  )
+```
+
+
+## Tabla Combinada (Resumen para el Manuscrito Principal)
+*Esta tabla fusiona los modelos multivariados de Gripe y COVID-19 para optimizar el espacio en la publicación, omitiendo el análisis univariado.*
+
+```{r tabla_combinada_paper}
+# 1. Preparar datos para Gripe (incluyendo Riesgo)
+df_gripe_multi <- pob_gripe %>%
+  select(vacuno_gripe_bin, rango_edad, sexo, edu_bin, sistema_cat, is_ps, tiene_riesgo) %>%
+  mutate(
+    is_ps = factor(is_ps, levels = c(0, 1), labels = c("Población General", "Personal de Salud")),
+    rango_edad = factor(rango_edad, levels = c("18-39 Años (Ref)", "40-64 Años", "65+ Años")),
+    tiene_riesgo = factor(tiene_riesgo, levels = c(0, 1), labels = c("Sin Riesgo", "Con Comorbilidades"))
+  )
+
+# 2. Preparar datos para COVID (sin Riesgo)
+df_covid_multi <- pob_covid %>%
+  select(vacuno_covid_bin, rango_edad, sexo, edu_bin, sistema_cat, is_ps) %>%
+  mutate(
+    is_ps = factor(is_ps, levels = c(0, 1), labels = c("Población General", "Personal de Salud")),
+    rango_edad = factor(rango_edad, levels = c("18-39 Años (Ref)", "40-64 Años", "65+ Años"))
+  )
+
+# 3. Correr los modelos solo multivariados
+modelo_gripe_multi <- glm(vacuno_gripe_bin ~ ., data = df_gripe_multi, family = binomial)
+t_gripe <- tbl_regression(modelo_gripe_multi, exponentiate = TRUE) %>% 
+  bold_p() %>% 
+  modify_header(estimate = "**aOR**")
+
+modelo_covid_multi <- glm(vacuno_covid_bin ~ ., data = df_covid_multi, family = binomial)
+t_covid <- tbl_regression(modelo_covid_multi, exponentiate = TRUE) %>% 
+  bold_p() %>% 
+  modify_header(estimate = "**aOR**")
+
+# 4. Fusionar ambas tablas
+tabla_resumen_paper <- tbl_merge(
+  tbls = list(t_gripe, t_covid),
+  tab_spanner = c("**Vacuna Antigripal**", "**Vacuna COVID-19**")
+) %>%
+  as_gt() %>%
+  gt::tab_header(
+    title = "Tabla Principal: Determinantes independientes de la vacunación",
+    subtitle = "Odds Ratios Ajustados (aOR) mediante regresión logística multivariada"
+  ) %>%
+  # Ajustes finos para que entre perfecta en el Word de la revista
+  gt::tab_options(
+    table.font.size = gt::px(12),
+    data_row.padding = gt::px(3)
+  )
+
+# Mostrar la tabla
+tabla_resumen_paper
+
+```
+
